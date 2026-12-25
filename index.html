@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Inkcard badge prototype</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#eef0ee;color:#1b1f1d;font:16px/1.5 system-ui,"Hiragino Sans","Yu Gothic UI","Noto Sans CJK JP",sans-serif}
+main{max-width:980px;margin:0 auto;padding:28px 20px 48px;display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:36px}
+h1{font-size:24px;margin:0 0 20px;grid-column:1/-1}
+h2{font-size:17px;margin:26px 0 10px}h2:first-child{margin-top:0}
+label{display:block;margin:0 0 12px;font-size:14px;color:#46504b}
+input[type=text],select{display:block;width:100%;margin-top:4px;padding:10px 12px;font:inherit;color:#1b1f1d;background:#fff;border:1px solid #87918c;border-radius:6px}
+label.c{display:flex;gap:8px;align-items:center;color:#1b1f1d}
+button{font:inherit;font-weight:600;padding:11px 18px;border-radius:6px;border:1px solid #1b1f1d;background:#fff;color:#1b1f1d;cursor:pointer;margin:0 8px 8px 0}
+button.p{background:#b3201c;border-color:#b3201c;color:#fff}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:3px solid #1d5fae;outline-offset:2px}
+#preview{width:100%;display:block;border-radius:14px;border:10px solid #fff;box-shadow:0 2px 14px #0003;background:#fff}
+#status{margin:12px 0;font-weight:600}
+progress{width:100%;height:12px}
+pre{background:#fff;border:1px solid #c4cbc7;border-radius:6px;padding:12px;font-size:12.5px;height:190px;overflow:auto;white-space:pre-wrap;margin:0 0 10px}
+details{margin-top:20px}summary{cursor:pointer;font-weight:600;margin-bottom:12px}
+.err{color:#a01512}
+@media(max-width:760px){main{grid-template-columns:1fr}}
+</style></head><body><main>
+<h1>Inkcard badge prototype</h1>
+<section>
+<h2>1. Connect</h2>
+<label>Badge ID (from the NFC tag or QR). Leave blank to list every Inkcard. On iPhone it always lists every Inkcard.
+<input type="text" id="bid" placeholder="F26031322742" autocomplete="off" spellcheck="false"></label>
+<button id="connect">Connect to badge</button>
+<div id="status" role="status">Not connected</div>
+<h2>2. Choose what to show</h2>
+<label>Show<select id="what"><option value="test">Colour test card (send this first)</option><option value="guest">Guest name badge</option></select></label>
+<div id="guest">
+<label>Company<input type="text" id="company" value="株式会社サンプル"></label>
+<label>Name<input type="text" id="name" value="山田 花子"></label>
+<label>Reading or English name<input type="text" id="sub" value="Hanako Yamada"></label>
+</div>
+<h2>3. Send</h2>
+<button class="p" id="send" disabled>Send to badge</button>
+<progress id="prog" max="1" value="0" aria-label="Sending progress"></progress>
+<details><summary>If the picture looks wrong</summary>
+<label>Pixel format<select id="fmt">
+<option value="2c">A: 2-bit, column by column (best guess)</option>
+<option value="2r">B: 2-bit, row by row</option>
+<option value="4c">C: 4-bit, column by column (as on the 6-colour model)</option></select></label>
+<label class="c"><input type="checkbox" id="rot"> Turn upside down</label>
+<label class="c"><input type="checkbox" id="mir"> Mirror left to right</label>
+<button id="clear" disabled>Clear stored images</button>
+</details>
+<h2>Log</h2><pre id="log"></pre><button id="copy">Copy log</button>
+</section>
+<aside><canvas id="preview" width="552" height="768" aria-label="Badge preview"></canvas></aside>
+</main><script>
+'use strict';
+const W=552,H=768,NUS='6e400001-b5a3-f393-e0a9-e50e24dcca9e',RX='6e400002-b5a3-f393-e0a9-e50e24dcca9e',TX='6e400003-b5a3-f393-e0a9-e50e24dcca9e';
+const PAL=[[0,0,0],[255,255,255],[255,255,0],[255,0,0]]; // code = index
+const $=i=>document.getElementById(i),ctx=$('preview').getContext('2d',{willReadFrequently:true});
+let dev=null,rx=null,busy=false,waiters=[];
+const hex=a=>[...a].map(b=>b.toString(16).padStart(2,'0')).join(' ').toUpperCase();
+function log(s){$('log').textContent+=new Date().toLocaleTimeString('en-GB')+'  '+s+'\n';$('log').scrollTop=1e9}
+function status(s,e){$('status').textContent=s;$('status').className=e?'err':'';log(s)}
+function ui(){const on=!!rx&&!busy;$('send').disabled=$('clear').disabled=!on;$('connect').disabled=busy;$('connect').textContent=rx?'Disconnect':'Connect to badge'}
+const FONT='"Hiragino Sans","Yu Gothic UI","Yu Gothic","Noto Sans CJK JP",sans-serif';
+function text(s,x,y,size,max,col,wt=700,al='left'){ctx.fillStyle=col;ctx.textAlign=al;ctx.textBaseline='alphabetic';
+  do{ctx.font=`${wt} ${size}px ${FONT}`}while(ctx.measureText(s).width>max&&(size-=2)>14);ctx.fillText(s,x,y)}
+function draw(){
+  ctx.fillStyle='#fff';ctx.fillRect(0,0,W,H);
+  $('guest').hidden=$('what').value!=='guest';
+  if($('what').value==='test'){
+    text('TOP',W/2,66,54,300,'#000',700,'center');
+    [['BLACK','#000','#fff'],['WHITE','#fff','#000'],['YELLOW','#ff0','#000'],['RED','#f00','#fff']].forEach(([n,b,f],i)=>{
+      ctx.fillStyle=b;ctx.fillRect(60,96+i*140,W-120,140);text(n,W/2,186+i*140,54,400,f,700,'center')});
+    ctx.strokeStyle='#000';ctx.lineWidth=4;ctx.strokeRect(60,96,W-120,560);
+    text('L',14,390,48,40,'#000');text('R',W-14,390,48,40,'#000',700,'right');
+    text('A0-4 TEST 123',W/2,722,42,440,'#000',700,'center');
+  }else{
+    ctx.fillStyle='#f00';ctx.fillRect(0,0,W,136);
+    text('RECEPTIONIST DAY 2027',W/2,86,40,W-80,'#fff',700,'center');
+    text($('company').value,44,280,38,W-88,'#000',600);
+    text($('name').value,44,430,104,W-88,'#000',800);
+    text($('sub').value,44,506,40,W-88,'#000',500);
+    ctx.fillStyle='#000';ctx.fillRect(44,640,W-88,4);
+    text('GUEST',44,706,42,W-88,'#000',700);
+  }
+  const im=ctx.getImageData(0,0,W,H),d=im.data; // snap to the four inks
+  for(let i=0;i<d.length;i+=4){let b=0,m=1e9;for(let k=0;k<4;k++){const p=PAL[k],q=(d[i]-p[0])**2+(d[i+1]-p[1])**2+(d[i+2]-p[2])**2;if(q<m){m=q;b=k}}
+    [d[i],d[i+1],d[i+2]]=PAL[b]}
+  ctx.putImageData(im,0,0);
+}
+function encode(){
+  const d=ctx.getImageData(0,0,W,H).data,rot=$('rot').checked,mir=$('mir').checked,f=$('fmt').value;
+  const code=(x,y)=>{if(rot){x=W-1-x;y=H-1-y}if(mir)x=W-1-x;const i=(y*W+x)*4;return d[i]?(d[i+1]?(d[i+2]?1:2):3):0};
+  const bits=f[0]==='4'?4:2,per=8/bits,out=new Uint8Array(W*H/per);let n=0;
+  const put=c=>{out[(n/per)|0]|=c<<(8-bits*(n%per+1));n++};
+  if(f[1]==='c')for(let x=0;x<W;x++)for(let y=0;y<H;y++)put(code(x,y));
+  else for(let y=0;y<H;y++)for(let x=0;x<W;x++)put(code(x,y));
+  return out;
+}
+function onNotify(e){const v=e.target.value,a=new Uint8Array(v.buffer,v.byteOffset,v.byteLength).slice();log('badge: '+hex(a));
+  const i=waiters.findIndex(w=>w.pre.every((b,k)=>a[k]===b));if(i>=0)waiters.splice(i,1)[0].ok(a)}
+function wait(pre,ms,what){let w;const p=new Promise((ok,no)=>{const t=setTimeout(()=>{waiters=waiters.filter(x=>x!==w);no(Error('No reply from the badge: '+what))},ms);
+  w={pre,ok:a=>{clearTimeout(t);ok(a)},no:e=>{clearTimeout(t);no(e)}};waiters.push(w)});p.catch(()=>{});return p}
+const IOS=/iPhone|iPad|iPod/.test(navigator.userAgent);
+const write=a=>rx.writeValueWithResponse?rx.writeValueWithResponse(a):rx.writeValue(a);
+async function ask(cmd,what){log('send:  '+hex(cmd));const p=wait(cmd.slice(0,3),6000,what);await write(new Uint8Array(cmd));return p}
+async function caps(){const r=await ask([0xAC,0x20,0xCA,4,0,0,0,0],'badge details'),u=i=>r[i]<<8|r[i+1];
+  if(r.length<14)throw Error('Unexpected badge details: '+hex(r));
+  return{colour:r[5],w:u(6),h:u(8),chunk:u(10),batt:r[12]&127,stored:r.length>15?u(14):null,max:r.length>17?u(16):null}}
+async function connect(){
+  if(rx){dev.gatt.disconnect();return}
+  if(!navigator.bluetooth){status(IOS?'This browser cannot use Bluetooth. Open this page in the Bluefy app.':'Web Bluetooth is off. In Chrome on Linux, open chrome://flags/#enable-experimental-web-platform-features, choose Enabled, relaunch, then reopen this page.',1);return}
+  const id=$('bid').value.replace(/[^0-9a-f]/gi,'');
+  if(id&&id.length!==12){status('The badge ID needs 12 characters, 0-9 and A-F.',1);return}
+  busy=true;ui();
+  try{
+    const filters=id&&!IOS?[{manufacturerData:[{companyIdentifier:0x0F7E,dataPrefix:new Uint8Array(id.match(/../g).map(h=>parseInt(h,16)))}]}]:[{namePrefix:'Inkcard'},{namePrefix:'inkcard'}];
+    status('Pick the badge in the browser window. Press its button if it is not listed.');
+    dev=await navigator.bluetooth.requestDevice({filters,optionalServices:[NUS]});
+    dev.addEventListener('gattserverdisconnected',()=>{rx=null;waiters.splice(0).forEach(w=>w.no(Error('The badge disconnected')));if(!busy)status('Disconnected');ui()},{once:true});
+    status('Connecting to '+dev.name);
+    const s=await(await dev.gatt.connect()).getPrimaryService(NUS),tx=await s.getCharacteristic(TX);
+    rx=await s.getCharacteristic(RX);
+    tx.addEventListener('characteristicvaluechanged',onNotify);await tx.startNotifications();
+    const c=await caps();log(JSON.stringify(c));
+    status(`Connected: ${c.w} × ${c.h}, battery ${c.batt}%, ${c.stored??'?'} of ${c.max??'?'} images stored`);
+  }catch(e){if(dev?.gatt.connected)dev.gatt.disconnect();rx=null;status(e.name==='NotFoundError'?'No badge chosen':e.message,1)}
+  busy=false;ui();
+}
+async function send(){
+  busy=true;ui();$('prog').value=0;
+  try{
+    const c=await caps();
+    if(c.w!==W||c.h!==H||c.colour!==2)throw Error(`Stopped: expected a 4-colour ${W} × ${H} badge, but this one reports type ${c.colour}, ${c.w} × ${c.h}.`);
+    if(c.batt<20)throw Error(`Stopped: battery is ${c.batt}%. Charge the badge first.`);
+    if(!c.chunk||c.chunk>508)throw Error('Stopped: unexpected packet size '+c.chunk);
+    if(c.max&&c.stored>=c.max)throw Error('Badge memory is full. Use "Clear stored images" under "If the picture looks wrong", then send again.');
+    const end=Date.now()+20000;
+    while((await ask([0xAC,0x2F,0xCA],'ready check'))[3]!==0){if(Date.now()>end)throw Error('The badge stayed busy. Wait a moment and try again.');await new Promise(r=>setTimeout(r,500))}
+    const data=encode(),n=Math.ceil(data.length/c.chunk),t0=Date.now();
+    status(`Sending ${n} packets (format ${$('fmt').value})`);
+    const done=wait([0x91,0x02],90000,'finished signal');
+    for(let i=0;i<n;i++){const part=data.subarray(i*c.chunk,(i+1)*c.chunk),p=new Uint8Array(4+part.length);p.set([0xAC,2,i>>8,i&255]);p.set(part,4);await write(p);$('prog').value=(i+1)/n}
+    status(`Sent in ${((Date.now()-t0)/1000).toFixed(1)} s. The badge is refreshing.`);
+    const r=await done;if(r[2]!==0)throw Error('The badge reported error '+r[2]);
+    status(`Done in ${((Date.now()-t0)/1000).toFixed(1)} s. Check the badge.`);
+  }catch(e){status(e.message,1)}
+  busy=false;ui();
+}
+async function clearAll(){
+  if($('clear').dataset.sure!=='1'){$('clear').dataset.sure='1';$('clear').textContent='Click again to erase all stored images';setTimeout(()=>{$('clear').dataset.sure='';$('clear').textContent='Clear stored images'},5000);return}
+  busy=true;ui();try{const r=await ask([0xAC,0x21,0xCA],'clear');if(r[3]!==0)throw Error('The badge refused to clear');status('Stored images cleared')}catch(e){status(e.message,1)}busy=false;ui();
+}
+$('connect').onclick=connect;$('send').onclick=send;$('clear').onclick=clearAll;
+$('copy').onclick=()=>navigator.clipboard.writeText($('log').textContent).then(()=>{$('copy').textContent='Copied'});
+for(const i of['what','company','name','sub'])$(i).addEventListener('input',draw);
+draw();ui();
+</script></body></html>
